@@ -1,0 +1,209 @@
+#!/usr/bin/env node
+/**
+ * Awesome Sources — Standalone Anime Playback Addon & Repository Server
+ * ======================================================================
+ * Decentralized open playback addon for AnimeSaga & Stremio web players.
+ *
+ * Implements:
+ * - CORS headers on all endpoints
+ * - Repository Index (/repo.json, /index.json)
+ * - Addon Manifest (/manifest.json)
+ * - AnimeSaga Stream Resolver (/stream/:animeId/:episode.json)
+ * - Stremio Stream Resolver (/stream/anime/:id.json, /stream/series/:id.json)
+ * - Zero adult content; clean error handling and timeout bounding.
+ */
+
+import http from 'node:http';
+import { ENGINES, resolveAllStreams } from './engines/index.js';
+
+const PORT = parseInt(process.env.PORT || process.argv[2] || '3001', 10);
+const HOST = process.env.HOST || '0.0.0.0';
+
+export function createServer() {
+  return http.createServer(async (req, res) => {
+    // Universal CORS headers for web players
+    res.setHeader('Access-Control-Allow-Origin', '*');
+    res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, Authorization');
+
+    if (req.method === 'OPTIONS') {
+      res.writeHead(204);
+      res.end();
+      return;
+    }
+
+    const hostHeader = req.headers.host || `localhost:${PORT}`;
+    const protocol = req.headers['x-forwarded-proto'] || 'http';
+    const baseUrl = `${protocol}://${hostHeader}`;
+    const parsedUrl = new URL(req.url, baseUrl);
+    const pathname = parsedUrl.pathname;
+
+    // ── Healthcheck ──────────────────────────────────────────────────────────
+    if (pathname === '/health') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ status: 'ok', engines: ENGINES }, null, 2));
+      return;
+    }
+
+    // ── Repository Index (One-click multi-addon import) ───────────────────────
+    if (pathname === '/repo.json' || pathname === '/index.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify(
+          {
+            name: 'Awesome Sources Community Repo',
+            version: '1.0.0',
+            description: 'Decoupled anime stream providers (HiAnime, AllWish, AniLibria, AniWorld).',
+            addons: [
+              {
+                id: 'org.awesome-sources.anime',
+                name: 'Awesome Sources Multi-Engine',
+                version: '1.0.0',
+                description: 'Universal anime playback resolver across multiple verified upstream engines.',
+                manifestUrl: `${baseUrl}/manifest.json`,
+              },
+            ],
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+
+    // ── Addon Manifest (AnimeSaga & Stremio Compatible) ───────────────────────
+    if (pathname === '/manifest.json') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify(
+          {
+            id: 'org.awesome-sources.anime',
+            name: 'Awesome Sources Multi-Engine',
+            version: '1.0.0',
+            description: 'Universal anime playback resolver across multiple verified upstream engines.',
+            protocol: 'animesaga',
+            resources: ['stream'],
+            idPrefixes: ['anilist:', 'mal:', 'kitsu:'],
+          },
+          null,
+          2
+        )
+      );
+      return;
+    }
+
+    // ── Stream Resolver: AnimeSaga Protocol ───────────────────────────────────
+    // Path: /stream/:animeId/:episode.json?audio=sub&title=One+Piece&lang=en
+    const animeSagaMatch = pathname.match(/^\/stream\/([^/]+)\/(\d+)\.json$/);
+    if (animeSagaMatch) {
+      const animeId = decodeURIComponent(animeSagaMatch[1]);
+      const episode = parseInt(animeSagaMatch[2], 10);
+      const audio = parsedUrl.searchParams.get('audio') || 'sub';
+      const title = parsedUrl.searchParams.get('title') || '';
+      const lang = parsedUrl.searchParams.get('lang') || 'en';
+      const malId = parseInt(parsedUrl.searchParams.get('malId') || '0', 10) || undefined;
+
+      try {
+        const streams = await resolveAllStreams({
+          title,
+          episode,
+          audio,
+          lang,
+          malId,
+          animeId,
+        });
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ streams }, null, 2));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message, streams: [] }, null, 2));
+      }
+      return;
+    }
+
+    // ── Stream Resolver: Stremio Protocol ─────────────────────────────────────
+    // Path: /stream/anime/:id.json or /stream/series/:id.json
+    // Example ID: anilist:21:1 or mal:21:1
+    const stremioMatch = pathname.match(/^\/stream\/(?:anime|series)\/([^/]+)\.json$/);
+    if (stremioMatch) {
+      const rawId = decodeURIComponent(stremioMatch[1]);
+      const parts = rawId.split(':');
+      const prefix = parts[0];
+      const targetId = parts[1];
+      const epNum = parseInt(parts[2] || '1', 10);
+
+      try {
+        const streams = await resolveAllStreams({
+          title: '',
+          episode: epNum,
+          malId: prefix === 'mal' ? parseInt(targetId, 10) : undefined,
+          animeId: prefix === 'anilist' ? targetId : undefined,
+        });
+
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ streams }, null, 2));
+      } catch (err) {
+        res.writeHead(500, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ error: err.message, streams: [] }, null, 2));
+      }
+      return;
+    }
+
+    // ── Default Landing & Instructions ────────────────────────────────────────
+    res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+    res.end(`
+      <!DOCTYPE html>
+      <html>
+        <head>
+          <meta charset="utf-8">
+          <title>Awesome Sources Addon Server</title>
+          <style>
+            body { font-family: system-ui, -apple-system, sans-serif; max-width: 640px; margin: 40px auto; padding: 24px; line-height: 1.6; color: #1e293b; }
+            h2 { color: #0f172a; margin-top: 0; }
+            code { background: #f1f5f9; padding: 2px 6px; border-radius: 4px; font-size: 0.9em; }
+            pre { background: #0f172a; color: #f8fafc; padding: 16px; border-radius: 8px; overflow-x: auto; }
+            .card { border: 1px solid #e2e8f0; border-radius: 8px; padding: 16px; margin-bottom: 16px; background: #fff; }
+            a { color: #2563eb; text-decoration: none; }
+            a:hover { text-decoration: underline; }
+          </style>
+        </head>
+        <body>
+          <h2>Awesome Sources — Playback Addon Server</h2>
+          <p>Decoupled anime stream provider repository and open-standard addon service.</p>
+
+          <div class="card">
+            <h3>Player URLs:</h3>
+            <ul>
+              <li><strong>Repository Index:</strong> <a href="/repo.json"><code>${baseUrl}/repo.json</code></a></li>
+              <li><strong>Addon Manifest:</strong> <a href="/manifest.json"><code>${baseUrl}/manifest.json</code></a></li>
+              <li><strong>Healthcheck:</strong> <a href="/health"><code>${baseUrl}/health</code></a></li>
+            </ul>
+          </div>
+
+          <div class="card">
+            <h3>One-Click Install Links:</h3>
+            <p><a href="http://localhost:3000/#add-repo=${encodeURIComponent(`${baseUrl}/repo.json`)}">Install Repo to Local Web Player</a></p>
+            <p><a href="http://localhost:3000/#add-addon=${encodeURIComponent(`${baseUrl}/manifest.json`)}">Install Addon to Local Web Player</a></p>
+          </div>
+        </body>
+      </html>
+    `);
+  });
+}
+
+// Start standalone server when executed directly
+if (process.argv[1] && process.argv[1].endsWith('server.mjs')) {
+  const server = createServer();
+  server.listen(PORT, HOST, () => {
+    console.log(`\n========================================================`);
+    console.log(` Awesome Sources Addon Server running on http://${HOST}:${PORT}`);
+    console.log(`========================================================`);
+    console.log(`\nRepository Index:   http://localhost:${PORT}/repo.json`);
+    console.log(`Addon Manifest:     http://localhost:${PORT}/manifest.json`);
+    console.log(`Health Status:      http://localhost:${PORT}/health`);
+    console.log(`\n1-Click Install to Local Web Player:`);
+    console.log(`http://localhost:3000/#add-repo=http://localhost:${PORT}/repo.json`);
+    console.log(`\nPress Ctrl+C to terminate.\n`);
+  });
+}

@@ -1,0 +1,19 @@
+{
+  "name": "awesome_sources",
+  "version": "1.0.0",
+  "description": "Standalone open-source anime playback engine repository and multi-protocol addon service",
+  "type": "module",
+  "main": "src/server.mjs",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "node --watch src/server.mjs",
+    "test": "node --test test/**/*.test.mjs"
+  },
+  "dependencies": {
+    "cheerio": "^1.0.0"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  },
+  "license": "MIT"
+}
