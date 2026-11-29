@@ -36,6 +36,7 @@ export const ENGINES = [
  */
 export async function resolveAllStreams({
   title,
+  romaji = '',
   episode = 1,
   audio = 'sub',
   lang = 'en',
@@ -43,22 +44,23 @@ export async function resolveAllStreams({
   animeId,
 }) {
   const normTitle = String(title || '').trim();
+  const normRomaji = String(romaji || '').trim();
   const epNum = Number(episode) || 1;
 
   if (lang === 'ru') {
-    return anilibria.resolveStreams({ title: normTitle, episode: epNum, malId });
+    return anilibria.resolveStreams({ title: normTitle || normRomaji, episode: epNum, malId });
   }
 
   if (lang === 'de') {
-    const deStreams = await aniworld.resolveStreams({ title: normTitle, episode: epNum, audio });
+    const deStreams = await aniworld.resolveStreams({ title: normTitle || normRomaji, episode: epNum, audio });
     if (deStreams.length) return deStreams;
   }
 
   // General English / Multi resolution: Query HiAnime, AllWish, and AniLibria in parallel.
   const settled = await Promise.allSettled([
-    hianime.resolveStreams({ title: normTitle, episode: epNum, audio }),
+    hianime.resolveStreams({ title: normTitle, episode: epNum, audio, romaji: normRomaji }),
     allwish.resolveStreams({ title: normTitle, episode: epNum, audio }),
-    anilibria.resolveStreams({ title: normTitle, episode: epNum, malId }),
+    anilibria.resolveStreams({ title: normTitle || normRomaji, episode: epNum, malId }),
   ]);
 
   const streams = [];
