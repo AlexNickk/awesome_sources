@@ -5,7 +5,7 @@
 
 import * as cheerio from 'cheerio';
 import { fetchHtml, fetchJson } from '../utils/http.js';
-import { normalizeTitle } from '../utils/string.js';
+import { normalizeTitle, isUnwantedTeaser, titlesMatch } from '../utils/string.js';
 
 const HIANIME_BASE = 'https://hianime.de.com';
 
@@ -34,7 +34,8 @@ export async function searchAnime(query) {
     const candidates = [];
 
     $('.flw-item').each((_, el) => {
-      const title = $(el).find('.film-name, .d-title').text().trim();
+      // Use .first() to prevent concatenating .film-name and .d-title
+      const title = $(el).find('.film-name').first().text().trim() || $(el).find('.d-title').first().text().trim();
       const href = $(el).find('a.film-poster-ahref').attr('href') || '';
       const m = href.match(/\/(?:watch|anime)\/([a-z0-9-]+?)(?:\/ep-|\?|$)/i);
       if (m && title) {
@@ -63,11 +64,14 @@ export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji
       if (!candidates.length) continue;
 
       const normQ = normalizeTitle(q);
+
+      // Filter out unwanted concept movies, teasers, and specials unless requested
+      const pool = candidates.filter((c) => !isUnwantedTeaser(c.title, q));
+
       const exact =
         candidates.find((c) => c.title.toLowerCase() === q.toLowerCase()) ||
         candidates.find((c) => normalizeTitle(c.title) === normQ) ||
-        candidates.find((c) => normalizeTitle(c.title).includes(normQ)) ||
-        candidates[0];
+        pool.find((c) => titlesMatch(c.title, q));
 
       if (!exact?.slug) continue;
 
@@ -116,27 +120,41 @@ export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji
         }
       );
 
+      // If server list failed or series is unreleased
+      if (!serverData || serverData.status === 500) {
+        continue;
+      }
+
       const srvHtml = serverData?.html || serverData?.result || '';
       const $srv = cheerio.load(srvHtml);
       const servers = [];
 
-      $srv('[data-link-id]').each((_, el) => {
-        const srvType = $srv(el).attr('data-type') || 'sub';
-        servers.push({
-          name: $srv(el).text().trim() || 'Server',
-          linkId: $srv(el).attr('data-link-id'),
-          type: srvType,
-        });
+      // Collect servers matching requested audio mode (sub vs dub)
+      const targetBlockClass = audio === 'dub' ? '.ps_-block-dub' : '.ps_-block-sub';
+      let $block = $srv(targetBlockClass);
+      if (!$block.length && audio === 'dub') {
+        // Fallback to sub if dub is missing
+        $block = $srv('.ps_-block-sub');
+      }
+
+      $block.find('.server-item .btn[data-link-id]').each((_, el) => {
+        const linkId = $srv(el).attr('data-link-id');
+        const srvName = $srv(el).text().trim() || 'Server';
+        const serverType = $srv(el).attr('data-type') || audio;
+        if (linkId) {
+          servers.push({ linkId, srvName, serverType });
+        }
       });
 
-      const filtered = servers.filter((s) => s.type === audio);
-      const toQuery = filtered.length ? filtered : servers;
-      const streams = [];
+      if (!servers.length) continue;
 
-      for (const s of toQuery.slice(0, 3)) {
+      const streams = [];
+      // Resolve up to 2 top servers in parallel
+      const toResolve = servers.slice(0, 2);
+      const serverTasks = toResolve.map(async (srv) => {
         try {
-          const sData = await fetchJson(
-            `${HIANIME_BASE}/ajax/server?get=${encodeURIComponent(s.linkId)}`,
+          const detail = await fetchJson(
+            `${HIANIME_BASE}/ajax/server?get=${encodeURIComponent(srv.linkId)}`,
             {
               headers: {
                 'X-Requested-With': 'XMLHttpRequest',
@@ -145,25 +163,33 @@ export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji
               timeoutMs: 6000,
             }
           );
-          const rawUrl = sData?.result?.url || sData?.url;
-          if (rawUrl && /^https?:\/\//i.test(rawUrl)) {
-            streams.push({
-              url: rawUrl,
-              title: `HiAnime · ${s.name} (${s.type.toUpperCase()})`,
+
+          const streamUrl = detail?.result?.url || detail?.html;
+          if (streamUrl && /^https?:\/\//i.test(streamUrl)) {
+            return {
+              url: streamUrl,
+              title: `HiAnime · ${srv.srvName} (${srv.serverType.toUpperCase()})`,
               quality: 'HD',
-              audio: s.type === 'dub' ? 'dub' : 'sub',
+              audio: srv.serverType,
               format: 'embed',
               sourceLabel: 'HiAnime',
-            });
+            };
           }
         } catch {
-          // continue to next server
+          return null;
         }
+      });
+
+      const resolved = await Promise.all(serverTasks);
+      for (const item of resolved) {
+        if (item) streams.push(item);
       }
 
-      if (streams.length) return streams;
+      if (streams.length) {
+        return streams;
+      }
     } catch {
-      // try next search query
+      // Continue to next query variant
     }
   }
 

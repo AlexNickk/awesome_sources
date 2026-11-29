@@ -100,12 +100,14 @@ export function createServer() {
       const episode = parseInt(animeSagaMatch[2], 10);
       const audio = parsedUrl.searchParams.get('audio') || 'sub';
       const title = parsedUrl.searchParams.get('title') || '';
+      const romaji = parsedUrl.searchParams.get('romaji') || '';
       const lang = parsedUrl.searchParams.get('lang') || 'en';
       const malId = parseInt(parsedUrl.searchParams.get('malId') || '0', 10) || undefined;
 
       try {
         const streams = await resolveAllStreams({
           title,
+          romaji,
           episode,
           audio,
           lang,

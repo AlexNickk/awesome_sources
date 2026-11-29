@@ -4,6 +4,7 @@
  */
 
 import { fetchJson } from '../utils/http.js';
+import { titlesMatch } from '../utils/string.js';
 
 const API_BASE = 'https://anilibria.top/api/v1';
 
@@ -26,13 +27,15 @@ export async function searchReleases(query) {
       timeoutMs: 8000,
     });
     return Array.isArray(list) ? list : [];
-  } catch (err) {
+  } catch {
     return [];
   }
 }
 
 /**
  * Resolves streams for a given anime title and episode number.
+ * Uses MAL ID matching or strict title comparison (Rule R8) to avoid wrong anime matches.
+ *
  * @param {{ title: string, episode: number, malId?: number }} params
  * @returns {Promise<Array<any>>}
  */
@@ -47,9 +50,18 @@ export async function resolveStreams({ title, episode, malId }) {
     if (malId) {
       targetRelease = results.find((r) => Number(r?.mal?.id) === Number(malId));
     }
+
     if (!targetRelease) {
-      targetRelease = results[0];
+      // Find candidate by strictly matching titles (English name, alternative name, alias)
+      targetRelease = results.find((r) => {
+        const eng = r?.name?.english || '';
+        const alt = r?.name?.alternative || '';
+        const alias = (r?.alias || '').replace(/-/g, ' ');
+        return titlesMatch(eng, title) || titlesMatch(alt, title) || titlesMatch(alias, title);
+      });
     }
+
+    // Do NOT blindly fallback to results[0] if the title does not match.
     if (!targetRelease?.id) return [];
 
     const fullRelease = await fetchJson(`${API_BASE}/anime/releases/${targetRelease.id}`, {

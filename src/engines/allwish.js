@@ -110,7 +110,7 @@ export async function resolveStreams({ title, episode, audio = 'sub' }) {
   try {
     const list = await searchAnime(title);
     if (!list.length) return [];
-    const matched = list.find((it) => titlesMatch(it.title, title)) || list[0];
+    const matched = list.find((it) => titlesMatch(it.title, title));
     if (!matched?.id) return [];
 
     const epList = await getEpisodes(matched.id);
