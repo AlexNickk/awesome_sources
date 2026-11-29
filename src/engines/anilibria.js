@@ -5,7 +5,7 @@
 
 import { fetchJson } from '../utils/http.js';
 
-const API_BASE = 'https://api.anilibria.top/api/v1';
+const API_BASE = 'https://anilibria.top/api/v1';
 
 export const ENGINE_INFO = {
   id: 'anilibria',
