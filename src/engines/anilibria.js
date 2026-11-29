@@ -4,7 +4,8 @@
  */
 
 import { fetchJson } from '../utils/http.js';
-import { titlesMatch } from '../utils/string.js';
+import { findBestMatchStrict } from '../utils/matching.js';
+import { episodesFailValidation } from '../utils/validation.js';
 
 const API_BASE = 'https://anilibria.top/api/v1';
 
@@ -36,75 +37,89 @@ export async function searchReleases(query) {
  * Resolves streams for a given anime title and episode number.
  * Uses MAL ID matching or strict title comparison (Rule R8) to avoid wrong anime matches.
  *
- * @param {{ title: string, episode: number, malId?: number }} params
+ * @param {{
+ *   title: string,
+ *   romaji?: string,
+ *   episode: number,
+ *   malId?: number,
+ *   anilistMeta?: Record<string, any>,
+ * }} params
  * @returns {Promise<Array<any>>}
  */
-export async function resolveStreams({ title, episode, malId }) {
-  if (!title && !malId) return [];
+export async function resolveStreams({ title, romaji = '', episode = 1, malId, anilistMeta = {} }) {
+  if (!title && !romaji && !malId) return [];
 
-  try {
-    const results = await searchReleases(title);
-    if (!results.length) return [];
+  const searchQueries = Array.from(new Set([title, romaji, ...(anilistMeta?.synonyms || [])].filter(Boolean)));
 
-    let targetRelease = null;
-    if (malId) {
-      targetRelease = results.find((r) => Number(r?.mal?.id) === Number(malId));
-    }
+  for (const q of searchQueries) {
+    try {
+      const results = await searchReleases(q);
+      if (!results.length) continue;
 
-    if (!targetRelease) {
-      // Find candidate by strictly matching titles (English name, alternative name, alias)
-      targetRelease = results.find((r) => {
-        const eng = r?.name?.english || '';
-        const alt = r?.name?.alternative || '';
-        const alias = (r?.alias || '').replace(/-/g, ' ');
-        return titlesMatch(eng, title) || titlesMatch(alt, title) || titlesMatch(alias, title);
+      let targetRelease = null;
+      if (malId) {
+        targetRelease = results.find((r) => Number(r?.mal?.id) === Number(malId));
+      }
+
+      if (!targetRelease) {
+        const formatted = results.map((r) => ({
+          ...r,
+          title: r?.name?.english || r?.name?.alternative || (r?.alias || '').replace(/-/g, ' '),
+        }));
+        targetRelease = findBestMatchStrict(formatted, title, romaji, anilistMeta);
+      }
+
+      if (!targetRelease?.id) continue;
+
+      const fullRelease = await fetchJson(`${API_BASE}/anime/releases/${targetRelease.id}`, {
+        timeoutMs: 8000,
       });
-    }
+      const episodes = Array.isArray(fullRelease?.episodes) ? fullRelease.episodes : [];
 
-    // Do NOT blindly fallback to results[0] if the title does not match.
-    if (!targetRelease?.id) return [];
+      if (episodesFailValidation(episodes, anilistMeta?.totalEpisodes, anilistMeta, 'AniLibria')) {
+        continue;
+      }
 
-    const fullRelease = await fetchJson(`${API_BASE}/anime/releases/${targetRelease.id}`, {
-      timeoutMs: 8000,
-    });
-    const episodes = Array.isArray(fullRelease?.episodes) ? fullRelease.episodes : [];
-    const matched = episodes.find((e) => Number(e.ordinal) === Number(episode));
-    if (!matched) return [];
+      const matched = episodes.find((e) => Number(e.ordinal) === Number(episode));
+      if (!matched) continue;
 
-    const streams = [];
-    if (matched.hls_1080) {
-      streams.push({
-        url: matched.hls_1080,
-        title: `AniLibria 1080p (Russian Dub)`,
-        quality: '1080P',
-        audio: 'dub',
-        format: 'hls',
-        sourceLabel: 'AniLibria',
-      });
-    }
-    if (matched.hls_720) {
-      streams.push({
-        url: matched.hls_720,
-        title: `AniLibria 720p (Russian Dub)`,
-        quality: '720P',
-        audio: 'dub',
-        format: 'hls',
-        sourceLabel: 'AniLibria',
-      });
-    }
-    if (matched.hls_480 && !streams.length) {
-      streams.push({
-        url: matched.hls_480,
-        title: `AniLibria 480p (Russian Dub)`,
-        quality: '480P',
-        audio: 'dub',
-        format: 'hls',
-        sourceLabel: 'AniLibria',
-      });
-    }
+      const streams = [];
+      if (matched.hls_1080) {
+        streams.push({
+          url: matched.hls_1080,
+          title: `AniLibria 1080p (Russian Dub)`,
+          quality: '1080P',
+          audio: 'dub',
+          format: 'hls',
+          sourceLabel: 'AniLibria',
+        });
+      }
+      if (matched.hls_720) {
+        streams.push({
+          url: matched.hls_720,
+          title: `AniLibria 720p (Russian Dub)`,
+          quality: '720P',
+          audio: 'dub',
+          format: 'hls',
+          sourceLabel: 'AniLibria',
+        });
+      }
+      if (matched.hls_480 && !streams.length) {
+        streams.push({
+          url: matched.hls_480,
+          title: `AniLibria 480p (Russian Dub)`,
+          quality: '480P',
+          audio: 'dub',
+          format: 'hls',
+          sourceLabel: 'AniLibria',
+        });
+      }
 
-    return streams;
-  } catch {
-    return [];
+      if (streams.length) return streams;
+    } catch {
+      // Continue to next search query
+    }
   }
+
+  return [];
 }

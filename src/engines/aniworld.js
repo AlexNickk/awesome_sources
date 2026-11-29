@@ -5,7 +5,7 @@
 
 import * as cheerio from 'cheerio';
 import { fetchHtml, fetchJson } from '../utils/http.js';
-import { titlesMatch } from '../utils/string.js';
+import { findBestMatchStrict } from '../utils/matching.js';
 
 const ANIWORLD_BASE = 'https://aniworld.to';
 
@@ -39,39 +39,45 @@ export async function searchAnime(query) {
   }
 }
 
-export async function resolveStreams({ title, episode, audio = 'dub' }) {
-  if (!title) return [];
-  try {
-    const list = await searchAnime(title);
-    if (!list.length) return [];
-    const matched = list.find((it) => titlesMatch(it.title, title));
-    if (!matched?.link) return [];
+export async function resolveStreams({ title, romaji = '', episode = 1, audio = 'dub', anilistMeta = {} }) {
+  const searchQueries = Array.from(new Set([title, romaji, ...(anilistMeta?.synonyms || [])].filter(Boolean)));
+  if (!searchQueries.length) return [];
 
-    const epUrl = `${ANIWORLD_BASE}${matched.link}/staffel-1/episode-${episode}`;
-    const html = await fetchHtml(epUrl, { timeoutMs: 8000 });
-    const $ = cheerio.load(html);
+  for (const q of searchQueries) {
+    try {
+      const list = await searchAnime(q);
+      if (!list.length) continue;
 
-    const streams = [];
-    // data-lang-key="1" is German Dub, "3" is German Sub
-    const langKey = audio === 'sub' ? '3' : '1';
+      const matched = findBestMatchStrict(list, title, romaji, anilistMeta);
+      if (!matched?.link) continue;
 
-    $(`li[data-lang-key="${langKey}"], li[data-link-target]`).each((_, el) => {
-      const redirectPath = $(el).attr('data-link-target');
-      const hoster = $(el).find('h4').text().trim() || 'Hoster';
-      if (redirectPath && streams.length < 3) {
-        streams.push({
-          url: `${ANIWORLD_BASE}${redirectPath}`,
-          title: `AniWorld · ${hoster} (German ${audio.toUpperCase()})`,
-          quality: 'Auto',
-          audio,
-          format: 'embed',
-          sourceLabel: 'AniWorld',
-        });
-      }
-    });
+      const epUrl = `${ANIWORLD_BASE}${matched.link}/staffel-1/episode-${episode}`;
+      const html = await fetchHtml(epUrl, { timeoutMs: 8000 });
+      const $ = cheerio.load(html);
 
-    return streams;
-  } catch {
-    return [];
+      const streams = [];
+      const langKey = audio === 'sub' ? '3' : '1';
+
+      $(`li[data-lang-key="${langKey}"], li[data-link-target]`).each((_, el) => {
+        const redirectPath = $(el).attr('data-link-target');
+        const hoster = $(el).find('h4').text().trim() || 'Hoster';
+        if (redirectPath && streams.length < 3) {
+          streams.push({
+            url: `${ANIWORLD_BASE}${redirectPath}`,
+            title: `AniWorld · ${hoster} (German ${audio.toUpperCase()})`,
+            quality: 'Auto',
+            audio,
+            format: 'embed',
+            sourceLabel: 'AniWorld',
+          });
+        }
+      });
+
+      if (streams.length) return streams;
+    } catch {
+      // Continue to next query
+    }
   }
+
+  return [];
 }

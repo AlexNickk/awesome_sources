@@ -5,7 +5,8 @@
 
 import * as cheerio from 'cheerio';
 import { fetchHtml, fetchJson } from '../utils/http.js';
-import { normalizeTitle, isUnwantedTeaser, titlesMatch } from '../utils/string.js';
+import { findBestMatchStrict } from '../utils/matching.js';
+import { episodesFailValidation } from '../utils/validation.js';
 
 const HIANIME_BASE = 'https://hianime.de.com';
 
@@ -34,7 +35,6 @@ export async function searchAnime(query) {
     const candidates = [];
 
     $('.flw-item').each((_, el) => {
-      // Use .first() to prevent concatenating .film-name and .d-title
       const title = $(el).find('.film-name').first().text().trim() || $(el).find('.d-title').first().text().trim();
       const href = $(el).find('a.film-poster-ahref').attr('href') || '';
       const m = href.match(/\/(?:watch|anime)\/([a-z0-9-]+?)(?:\/ep-|\?|$)/i);
@@ -51,11 +51,17 @@ export async function searchAnime(query) {
 
 /**
  * Resolves streams for a given anime title and episode number.
- * @param {{ title: string, episode: number, audio?: 'sub' | 'dub', romaji?: string }} params
+ * @param {{
+ *   title: string,
+ *   episode: number,
+ *   audio?: 'sub' | 'dub',
+ *   romaji?: string,
+ *   anilistMeta?: Record<string, any>,
+ * }} params
  * @returns {Promise<Array<any>>}
  */
-export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji = '' }) {
-  const searchQueries = [title, romaji].filter(Boolean);
+export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji = '', anilistMeta = {} }) {
+  const searchQueries = Array.from(new Set([title, romaji, ...(anilistMeta?.synonyms || [])].filter(Boolean)));
   if (!searchQueries.length) return [];
 
   for (const q of searchQueries) {
@@ -63,16 +69,7 @@ export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji
       const candidates = await searchAnime(q);
       if (!candidates.length) continue;
 
-      const normQ = normalizeTitle(q);
-
-      // Filter out unwanted concept movies, teasers, and specials unless requested
-      const pool = candidates.filter((c) => !isUnwantedTeaser(c.title, q));
-
-      const exact =
-        candidates.find((c) => c.title.toLowerCase() === q.toLowerCase()) ||
-        candidates.find((c) => normalizeTitle(c.title) === normQ) ||
-        pool.find((c) => titlesMatch(c.title, q));
-
+      const exact = findBestMatchStrict(candidates, title, romaji, anilistMeta);
       if (!exact?.slug) continue;
 
       const watchUrl = `${HIANIME_BASE}/watch/${exact.slug}`;
@@ -96,16 +93,26 @@ export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji
       const epHtml = epListData?.html || epListData?.result || '';
       const $ep = cheerio.load(epHtml);
 
+      const epItems = [];
       let targetDataIds = null;
+
       $ep('.ep-item').each((idx, el) => {
-        if (targetDataIds) return;
         const epHref = $ep(el).attr('href') || '';
         const numMatch = epHref.match(/ep-(\d+)/) || [$ep(el).text().trim(), String(idx + 1)];
         const epNum = parseInt(numMatch[1], 10);
+        const dataIds = $ep(el).attr('data-ids');
+        if (dataIds) {
+          epItems.push({ number: epNum, dataIds });
+        }
         if (epNum === Number(episode)) {
-          targetDataIds = $ep(el).attr('data-ids');
+          targetDataIds = dataIds;
         }
       });
+
+      // Factor 1-3 validation: Movie vs TV, shorts pack, and aired episode guards
+      if (episodesFailValidation(epItems, anilistMeta?.totalEpisodes, anilistMeta, 'HiAnime')) {
+        continue;
+      }
 
       if (!targetDataIds) continue;
 
@@ -120,7 +127,6 @@ export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji
         }
       );
 
-      // If server list failed or series is unreleased
       if (!serverData || serverData.status === 500) {
         continue;
       }
@@ -133,7 +139,6 @@ export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji
       const targetBlockClass = audio === 'dub' ? '.ps_-block-dub' : '.ps_-block-sub';
       let $block = $srv(targetBlockClass);
       if (!$block.length && audio === 'dub') {
-        // Fallback to sub if dub is missing
         $block = $srv('.ps_-block-sub');
       }
 
@@ -149,7 +154,6 @@ export async function resolveStreams({ title, episode = 1, audio = 'sub', romaji
       if (!servers.length) continue;
 
       const streams = [];
-      // Resolve up to 2 top servers in parallel
       const toResolve = servers.slice(0, 2);
       const serverTasks = toResolve.map(async (srv) => {
         try {

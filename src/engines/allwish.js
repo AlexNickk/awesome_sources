@@ -4,7 +4,8 @@
  */
 
 import { fetchHtml, fetchJson } from '../utils/http.js';
-import { titlesMatch } from '../utils/string.js';
+import { findBestMatchStrict } from '../utils/matching.js';
+import { episodesFailValidation } from '../utils/validation.js';
 
 const ALLWISH_BASE = 'https://all-wish.me';
 
@@ -105,45 +106,57 @@ export async function getServers(dataIds) {
   }
 }
 
-export async function resolveStreams({ title, episode, audio = 'sub' }) {
-  if (!title) return [];
-  try {
-    const list = await searchAnime(title);
-    if (!list.length) return [];
-    const matched = list.find((it) => titlesMatch(it.title, title));
-    if (!matched?.id) return [];
+export async function resolveStreams({ title, romaji = '', episode = 1, audio = 'sub', anilistMeta = {} }) {
+  const searchQueries = Array.from(new Set([title, romaji, ...(anilistMeta?.synonyms || [])].filter(Boolean)));
+  if (!searchQueries.length) return [];
 
-    const epList = await getEpisodes(matched.id);
-    const target = epList.find((e) => e.number === Number(episode));
-    if (!target?.dataIds) return [];
+  for (const q of searchQueries) {
+    try {
+      const list = await searchAnime(q);
+      if (!list.length) continue;
 
-    const servers = await getServers(target.dataIds);
-    const serverList = (servers[audio] && servers[audio].length) ? servers[audio] : (servers.sub || []);
-    const streams = [];
+      const matched = findBestMatchStrict(list, title, romaji, anilistMeta);
+      if (!matched?.id) continue;
 
-    for (const s of serverList.slice(0, 2)) {
-      try {
-        const streamData = await fetchJson(`${ALLWISH_BASE}/ajax/server?get=${encodeURIComponent(s.linkId)}`, {
-          headers: { 'X-Requested-With': 'XMLHttpRequest' },
-          timeoutMs: 6000,
-        });
-        const url = streamData?.result?.url || '';
-        if (url && /^https?:\/\//i.test(url)) {
-          streams.push({
-            url,
-            title: `AllWish · ${s.name} (${audio.toUpperCase()})`,
-            quality: 'Auto',
-            audio,
-            format: 'embed',
-            sourceLabel: 'AllWish',
-          });
-        }
-      } catch {
-        // continue to next server
+      const epList = await getEpisodes(matched.id);
+      if (episodesFailValidation(epList, anilistMeta?.totalEpisodes, anilistMeta, 'AllWish')) {
+        continue;
       }
+
+      const target = epList.find((e) => e.number === Number(episode));
+      if (!target?.dataIds) continue;
+
+      const servers = await getServers(target.dataIds);
+      const serverList = (servers[audio] && servers[audio].length) ? servers[audio] : (servers.sub || []);
+      const streams = [];
+
+      for (const s of serverList.slice(0, 2)) {
+        try {
+          const streamData = await fetchJson(`${ALLWISH_BASE}/ajax/server?get=${encodeURIComponent(s.linkId)}`, {
+            headers: { 'X-Requested-With': 'XMLHttpRequest' },
+            timeoutMs: 6000,
+          });
+          const url = streamData?.result?.url || '';
+          if (url && /^https?:\/\//i.test(url)) {
+            streams.push({
+              url,
+              title: `AllWish · ${s.name} (${audio.toUpperCase()})`,
+              quality: 'Auto',
+              audio,
+              format: 'embed',
+              sourceLabel: 'AllWish',
+            });
+          }
+        } catch {
+          // continue to next server
+        }
+      }
+
+      if (streams.length) return streams;
+    } catch {
+      // continue to next query
     }
-    return streams;
-  } catch {
-    return [];
   }
+
+  return [];
 }

@@ -26,11 +26,13 @@ export const ENGINES = [
  *
  * @param {{
  *   title: string,
+ *   romaji?: string,
  *   episode: number,
  *   audio?: 'sub' | 'dub',
  *   lang?: string,
  *   malId?: number,
  *   animeId?: string | number,
+ *   anilistMeta?: Record<string, any>,
  * }} params
  * @returns {Promise<Array<any>>}
  */
@@ -42,25 +44,56 @@ export async function resolveAllStreams({
   lang = 'en',
   malId,
   animeId,
+  anilistMeta = {},
 }) {
   const normTitle = String(title || '').trim();
   const normRomaji = String(romaji || '').trim();
   const epNum = Number(episode) || 1;
 
   if (lang === 'ru') {
-    return anilibria.resolveStreams({ title: normTitle || normRomaji, episode: epNum, malId });
+    return anilibria.resolveStreams({
+      title: normTitle || normRomaji,
+      romaji: normRomaji,
+      episode: epNum,
+      malId,
+      anilistMeta,
+    });
   }
 
   if (lang === 'de') {
-    const deStreams = await aniworld.resolveStreams({ title: normTitle || normRomaji, episode: epNum, audio });
+    const deStreams = await aniworld.resolveStreams({
+      title: normTitle || normRomaji,
+      romaji: normRomaji,
+      episode: epNum,
+      audio,
+      anilistMeta,
+    });
     if (deStreams.length) return deStreams;
   }
 
   // General English / Multi resolution: Query HiAnime, AllWish, and AniLibria in parallel.
   const settled = await Promise.allSettled([
-    hianime.resolveStreams({ title: normTitle, episode: epNum, audio, romaji: normRomaji }),
-    allwish.resolveStreams({ title: normTitle, episode: epNum, audio }),
-    anilibria.resolveStreams({ title: normTitle || normRomaji, episode: epNum, malId }),
+    hianime.resolveStreams({
+      title: normTitle,
+      romaji: normRomaji,
+      episode: epNum,
+      audio,
+      anilistMeta,
+    }),
+    allwish.resolveStreams({
+      title: normTitle,
+      romaji: normRomaji,
+      episode: epNum,
+      audio,
+      anilistMeta,
+    }),
+    anilibria.resolveStreams({
+      title: normTitle || normRomaji,
+      romaji: normRomaji,
+      episode: epNum,
+      malId,
+      anilistMeta,
+    }),
   ]);
 
   const streams = [];

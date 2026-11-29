@@ -103,6 +103,25 @@ export function createServer() {
       const romaji = parsedUrl.searchParams.get('romaji') || '';
       const lang = parsedUrl.searchParams.get('lang') || 'en';
       const malId = parseInt(parsedUrl.searchParams.get('malId') || '0', 10) || undefined;
+      const year = parseInt(parsedUrl.searchParams.get('year') || '0', 10) || undefined;
+      const format = parsedUrl.searchParams.get('format') || undefined;
+      const totalEpisodes = parseInt(parsedUrl.searchParams.get('totalEpisodes') || '0', 10) || undefined;
+      const aired = parseInt(parsedUrl.searchParams.get('aired') || '0', 10) || undefined;
+      const duration = parseInt(parsedUrl.searchParams.get('duration') || '0', 10) || undefined;
+      let synonyms = [];
+      try {
+        const rawSyn = parsedUrl.searchParams.get('synonyms');
+        if (rawSyn) synonyms = JSON.parse(rawSyn);
+      } catch {}
+
+      const anilistMeta = {
+        year,
+        format,
+        totalEpisodes,
+        aired,
+        duration,
+        synonyms: Array.isArray(synonyms) ? synonyms : [],
+      };
 
       try {
         const streams = await resolveAllStreams({
@@ -113,6 +132,7 @@ export function createServer() {
           lang,
           malId,
           animeId,
+          anilistMeta,
         });
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
