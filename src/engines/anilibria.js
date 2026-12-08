@@ -92,6 +92,7 @@ export async function resolveStreams({ title, romaji = '', episode = 1, malId, a
           audio: 'dub',
           format: 'hls',
           sourceLabel: 'AniLibria',
+          lang: 'ru',
         });
       }
       if (matched.hls_720) {
@@ -102,6 +103,7 @@ export async function resolveStreams({ title, romaji = '', episode = 1, malId, a
           audio: 'dub',
           format: 'hls',
           sourceLabel: 'AniLibria',
+          lang: 'ru',
         });
       }
       if (matched.hls_480 && !streams.length) {
@@ -112,6 +114,7 @@ export async function resolveStreams({ title, romaji = '', episode = 1, malId, a
           audio: 'dub',
           format: 'hls',
           sourceLabel: 'AniLibria',
+          lang: 'ru',
         });
       }
 

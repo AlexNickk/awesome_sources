@@ -1,11 +1,20 @@
 {
   "name": "awesome_sources",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Standalone open-source anime playback engine repository and multi-protocol addon service",
   "type": "module",
   "main": "src/server.mjs",
+  "bin": {
+    "awesome-sources": "bin/awesome-sources.mjs"
+  },
+  "files": [
+    "bin",
+    "src",
+    "animesaga.json",
+    "README.md"
+  ],
   "scripts": {
-    "start": "node src/server.mjs",
+    "start": "node bin/awesome-sources.mjs",
     "dev": "node --watch src/server.mjs",
     "test": "node --test test/**/*.test.mjs"
   },

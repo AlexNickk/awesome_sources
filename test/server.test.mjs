@@ -89,3 +89,13 @@ test('stream resolver returns valid streams schema without throwing', async () =
     await srv.close();
   }
 });
+
+import { isPlaceholderUrl } from '../src/engines/index.js';
+
+test('placeholder player links are never offered', () => {
+  assert.equal(isPlaceholderUrl('https://gogoanime.com.by/streaming.php?id=none&ep=107257&server=none&type=sub'), true);
+  assert.equal(isPlaceholderUrl('https://x.example/embed/undefined'), true);
+  assert.equal(isPlaceholderUrl('not a url'), true);
+  assert.equal(isPlaceholderUrl('https://megaplay.buzz/stream/s-2/107257/sub'), false);
+  assert.equal(isPlaceholderUrl('https://cache.libria.fun/videos/media/ts/9542/1/1080/a.m3u8?countryIso=IN'), false);
+});

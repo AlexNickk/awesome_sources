@@ -15,6 +15,10 @@
 
 import http from 'node:http';
 import { ENGINES, resolveAllStreams } from './engines/index.js';
+import { startUpdateChecks, updateState } from './utils/update.mjs';
+
+// Where the one-click "Add to AnimeSaga" links on the landing page point.
+const ANIMESAGA_URL = (process.env.ANIMESAGA_URL || 'https://animesaga.net').replace(/\/+$/, '');
 
 const PORT = parseInt(process.env.PORT || process.argv[2] || '3001', 10);
 const HOST = process.env.HOST || '0.0.0.0';
@@ -25,6 +29,9 @@ export function createServer() {
     res.setHeader('Access-Control-Allow-Origin', '*');
     res.setHeader('Access-Control-Allow-Methods', 'GET, OPTIONS');
     res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Range, Authorization');
+    // A public https page (animesaga.net) asking a server on this computer:
+    // Chrome's Private Network Access preflight needs this answer.
+    res.setHeader('Access-Control-Allow-Private-Network', 'true');
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204);
@@ -41,7 +48,7 @@ export function createServer() {
     // ── Healthcheck ──────────────────────────────────────────────────────────
     if (pathname === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', engines: ENGINES }, null, 2));
+      res.end(JSON.stringify({ status: 'ok', ...updateState(), engines: ENGINES }, null, 2));
       return;
     }
 
@@ -51,15 +58,15 @@ export function createServer() {
       res.end(
         JSON.stringify(
           {
-            name: 'Awesome Sources Community Repo',
-            version: '1.0.0',
-            description: 'Decoupled anime stream providers (HiAnime, AllWish, AniLibria, AniWorld).',
+            name: 'Awesome Sources',
+            version: updateState().version,
+            description: 'Decoupled anime stream providers (HiAnime, AllWish, Megaplay, Miruro, AniLibria, AniWorld).',
             addons: [
               {
                 id: 'org.awesome-sources.anime',
-                name: 'Awesome Sources Multi-Engine',
-                version: '1.0.0',
-                description: 'Universal anime playback resolver across multiple verified upstream engines.',
+                name: 'Awesome Sources',
+                version: updateState().version,
+                description: 'Finds anime episodes on HiAnime, AllWish, Megaplay, Miruro, AniLibria and AniWorld. Sub and dub.',
                 manifestUrl: `${baseUrl}/manifest.json`,
               },
             ],
@@ -78,10 +85,11 @@ export function createServer() {
         JSON.stringify(
           {
             id: 'org.awesome-sources.anime',
-            name: 'Awesome Sources Multi-Engine',
-            version: '1.0.0',
-            description: 'Universal anime playback resolver across multiple verified upstream engines.',
+            name: 'Awesome Sources',
+            version: updateState().version,
+            description: 'Finds anime episodes on HiAnime, AllWish, Megaplay, Miruro, AniLibria and AniWorld. Sub and dub.',
             protocol: 'animesaga',
+            updateAvailable: updateState().updateAvailable,
             resources: ['stream'],
             idPrefixes: ['anilist:', 'mal:', 'kitsu:'],
           },
@@ -96,7 +104,13 @@ export function createServer() {
     // Path: /stream/:animeId/:episode.json?audio=sub&title=One+Piece&lang=en
     const animeSagaMatch = pathname.match(/^\/stream\/([^/]+)\/(\d+)\.json$/);
     if (animeSagaMatch) {
-      const animeId = decodeURIComponent(animeSagaMatch[1]);
+      const rawAnimeId = decodeURIComponent(animeSagaMatch[1]);
+      // `anilist:<id>` / `?anilistId=` mark the id space explicitly, so engines
+      // that address content by AniList id never have to guess.
+      const animeId = rawAnimeId.replace(/^anilist:/i, '');
+      const anilistId =
+        parseInt(parsedUrl.searchParams.get('anilistId') || '0', 10) ||
+        (/^anilist:/i.test(rawAnimeId) ? parseInt(animeId, 10) || undefined : undefined);
       const episode = parseInt(animeSagaMatch[2], 10);
       const audio = parsedUrl.searchParams.get('audio') || 'sub';
       const title = parsedUrl.searchParams.get('title') || '';
@@ -131,6 +145,7 @@ export function createServer() {
           audio,
           lang,
           malId,
+          anilistId,
           animeId,
           anilistMeta,
         });
@@ -160,6 +175,7 @@ export function createServer() {
           title: '',
           episode: epNum,
           malId: prefix === 'mal' ? parseInt(targetId, 10) : undefined,
+          anilistId: prefix === 'anilist' ? parseInt(targetId, 10) || undefined : undefined,
           animeId: prefix === 'anilist' ? targetId : undefined,
         });
 
@@ -205,8 +221,8 @@ export function createServer() {
 
           <div class="card">
             <h3>One-Click Install Links:</h3>
-            <p><a href="http://localhost:3000/#add-repo=${encodeURIComponent(`${baseUrl}/repo.json`)}">Install Repo to Local Web Player</a></p>
-            <p><a href="http://localhost:3000/#add-addon=${encodeURIComponent(`${baseUrl}/manifest.json`)}">Install Addon to Local Web Player</a></p>
+            <p><a href="${ANIMESAGA_URL}/sources#add-addon=${encodeURIComponent(`${baseUrl}/manifest.json`)}"><strong>Add to AnimeSaga</strong></a> (asks you to confirm)</p>
+            <p>Or paste <code>${baseUrl}</code> into AnimeSaga › Sources › Add source.</p>
           </div>
         </body>
       </html>
@@ -214,9 +230,9 @@ export function createServer() {
   });
 }
 
-// Start standalone server when executed directly
-if (process.argv[1] && process.argv[1].endsWith('server.mjs')) {
+export function startServer() {
   const server = createServer();
+  startUpdateChecks();
   server.listen(PORT, HOST, () => {
     console.log(`\n========================================================`);
     console.log(` Awesome Sources Addon Server running on http://${HOST}:${PORT}`);
@@ -224,8 +240,19 @@ if (process.argv[1] && process.argv[1].endsWith('server.mjs')) {
     console.log(`\nRepository Index:   http://localhost:${PORT}/repo.json`);
     console.log(`Addon Manifest:     http://localhost:${PORT}/manifest.json`);
     console.log(`Health Status:      http://localhost:${PORT}/health`);
-    console.log(`\n1-Click Install to Local Web Player:`);
-    console.log(`http://localhost:3000/#add-repo=http://localhost:${PORT}/repo.json`);
-    console.log(`\nPress Ctrl+C to terminate.\n`);
+    console.log(`\nAdd it to AnimeSaga (once):`);
+    console.log(`${ANIMESAGA_URL}/sources#add-addon=http://localhost:${PORT}/manifest.json`);
+    console.log(`\nKeep this window open while you watch. Press Ctrl+C to stop.\n`);
   });
+  server.on('error', (err) => {
+    if (err.code === 'EADDRINUSE') {
+      console.error(`Port ${PORT} is already in use: Awesome Sources may already be running. Start another copy with PORT=3002.`);
+      process.exit(1);
+    }
+    throw err;
+  });
+  return server;
 }
+
+// Start standalone server when executed directly (node src/server.mjs)
+if (process.argv[1] && process.argv[1].endsWith('server.mjs')) startServer();

@@ -69,6 +69,7 @@ export async function resolveStreams({ title, romaji = '', episode = 1, audio = 
             audio,
             format: 'embed',
             sourceLabel: 'AniWorld',
+            lang: 'de',
           });
         }
       });

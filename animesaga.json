@@ -1,0 +1,17 @@
+{
+  "schema": "animesaga-source@1",
+  "name": "Awesome Sources",
+  "description": "Open-source anime source: finds episodes on HiAnime, AllWish, Megaplay, Miruro, AniLibria and AniWorld. Sub and dub.",
+  "homepage": "https://github.com/AlexNickk/awesome_sources",
+  "endpoints": [
+    { "url": "http://localhost:3001/manifest.json", "label": "On this computer" }
+  ],
+  "run": {
+    "command": "npx -y github:AlexNickk/awesome_sources",
+    "port": 3001,
+    "requires": "Node.js 18 or newer"
+  },
+  "deploy": [
+    { "label": "Deploy to Render", "url": "https://render.com/deploy?repo=https://github.com/AlexNickk/awesome_sources" }
+  ]
+}

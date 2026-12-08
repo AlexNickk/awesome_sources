@@ -1,0 +1,17 @@
+# One-click hosting on Render (free plan works):
+# https://render.com/deploy?repo=https://github.com/AlexNickk/awesome_sources
+# Then paste the service address (https://….onrender.com) into AnimeSaga › Sources.
+services:
+  - type: web
+    name: awesome-sources
+    runtime: node
+    plan: free
+    buildCommand: npm install --omit=dev
+    startCommand: npm start
+    healthCheckPath: /health
+    autoDeploy: true
+    envVars:
+      - key: HOST
+        value: 0.0.0.0
+      - key: NODE_VERSION
+        value: "20"
