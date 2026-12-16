@@ -16,12 +16,57 @@
 import http from 'node:http';
 import { ENGINES, resolveAllStreams } from './engines/index.js';
 import { startUpdateChecks, updateState } from './utils/update.mjs';
+import { handleRelay, relayUrl } from './utils/relay.mjs';
+import { resolveEmbed as resolveMegaplayEmbed } from './engines/megaplay.js';
 
 // Where the one-click "Add to AnimeSaga" links on the landing page point.
 const ANIMESAGA_URL = (process.env.ANIMESAGA_URL || 'https://animesaga.net').replace(/\/+$/, '');
 
 const PORT = parseInt(process.env.PORT || process.argv[2] || '3001', 10);
 const HOST = process.env.HOST || '0.0.0.0';
+
+const MEGAPLAY_EMBED = /^https:\/\/megaplay\.buzz\/stream\//i;
+
+/**
+ * Streams that only play inside the host's embed get a direct HLS twin through
+ * the relay, placed right before the embed, so the app's own player is tried
+ * first and the embed stays as the fallback. Megaplay embeds handed out by
+ * other engines (HiAnime's servers are Megaplay) are resolved here too.
+ */
+async function withDirectStreams(streams, baseUrl) {
+  const list = Array.isArray(streams) ? streams : [];
+  const resolved = await Promise.all(list.map(async (s) => {
+    if (s?.direct?.file) return s.direct;
+    if (s?.format === 'embed' && MEGAPLAY_EMBED.test(s.url || '')) {
+      const r = await resolveMegaplayEmbed(s.url).catch(() => null);
+      return r?.file ? { file: r.file, referer: r.embedUrl, tracks: r.tracks || [] } : null;
+    }
+    return null;
+  }));
+  const out = [];
+  const seen = new Set();
+  list.forEach((s, i) => {
+    const d = resolved[i];
+    const { direct, ...stream } = s || {};
+    if (d && !seen.has(d.file)) {
+      seen.add(d.file);
+      const subtitles = (d.tracks || [])
+        .filter((t) => t && /^https?:\/\//i.test(t.file || '') && /caption|subtitle/i.test(t.kind || 'captions'))
+        .map((t) => ({ url: relayUrl(baseUrl, t.file, d.referer), lang: String(t.label || 'English') }))
+        // English (or the track the host marks default) first: players take the first.
+        .sort((x, y) => Number(/^english/i.test(y.lang)) - Number(/^english/i.test(x.lang)));
+      out.push({
+        ...stream,
+        url: relayUrl(baseUrl, d.file, d.referer),
+        format: 'hls',
+        title: `${stream.title || stream.sourceLabel || 'Server'} · direct`,
+        subtitles,
+      });
+    }
+    out.push(stream);
+  });
+  return out;
+}
 
 export function createServer() {
   return http.createServer(async (req, res) => {
@@ -44,6 +89,12 @@ export function createServer() {
     const baseUrl = `${protocol}://${hostHeader}`;
     const parsedUrl = new URL(req.url, baseUrl);
     const pathname = parsedUrl.pathname;
+
+    // ── HLS relay (signed addresses only, see utils/relay.mjs) ──────────────
+    if (pathname === '/relay') {
+      await handleRelay(req, res, parsedUrl, baseUrl);
+      return;
+    }
 
     // ── Healthcheck ──────────────────────────────────────────────────────────
     if (pathname === '/health') {
@@ -151,7 +202,7 @@ export function createServer() {
         });
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ streams }, null, 2));
+        res.end(JSON.stringify({ streams: await withDirectStreams(streams, baseUrl) }, null, 2));
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message, streams: [] }, null, 2));

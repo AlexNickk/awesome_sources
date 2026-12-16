@@ -20,10 +20,11 @@
  * a missing `enc`/file, means Megaplay does not hold this episode, so the
  * engine returns nothing rather than a broken player.
  *
- * The decrypted playlist is only an availability proof: the CDN
- * (fetch1.nexabloom.top) answers 403 unless the Referer is a megaplay.buzz
- * origin, so a browser playing from another app cannot use the raw HLS. The
- * embed URL is what the player gets.
+ * The CDN (fetch1.nexabloom.top) answers 403 unless the Referer is a
+ * megaplay.buzz origin, so a browser on another site cannot use the raw HLS.
+ * Each stream therefore carries `direct` (file, referer, tracks): the server
+ * turns it into an HLS stream through its own relay (src/utils/relay.mjs) so
+ * the app's player can play it, and keeps the embed as the fallback.
  */
 
 import { createDecipheriv } from 'node:crypto';
@@ -177,7 +178,7 @@ export async function resolveEmbed(embedUrl) {
   const sources = await getSources(ids.fileId, embedUrl);
   if (!sources) return null;
 
-  return { embedUrl, fileId: ids.fileId, file: sources.file };
+  return { embedUrl, fileId: ids.fileId, file: sources.file, tracks: sources.tracks };
 }
 
 /**
@@ -223,6 +224,7 @@ export async function resolveStreams({
         audio: audio === 'dub' ? 'dub' : 'sub',
         format: 'embed',
         sourceLabel: 'Megaplay',
+        direct: { file: resolved.file, referer: resolved.embedUrl, tracks: resolved.tracks || [] },
       },
     ];
   }
