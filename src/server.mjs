@@ -35,6 +35,9 @@ const MEGAPLAY_EMBED = /^https:\/\/megaplay\.buzz\/stream\//i;
  */
 async function withDirectStreams(streams, baseUrl) {
   const list = Array.isArray(streams) ? streams : [];
+  // A shared, hosted copy turns the relay off (AWESOME_SOURCES_RELAY=0): video
+  // through one server is that server's bandwidth bill. Embeds still play.
+  if (process.env.AWESOME_SOURCES_RELAY === '0') return list.map(({ direct, ...s }) => s); // eslint-disable-line no-unused-vars
   const resolved = await Promise.all(list.map(async (s) => {
     if (s?.direct?.file) return s.direct;
     if (s?.format === 'embed' && MEGAPLAY_EMBED.test(s.url || '')) {
@@ -91,7 +94,7 @@ export function createServer() {
     const pathname = parsedUrl.pathname;
 
     // ── HLS relay (signed addresses only, see utils/relay.mjs) ──────────────
-    if (pathname === '/relay') {
+    if (pathname === '/relay' && process.env.AWESOME_SOURCES_RELAY !== '0') {
       await handleRelay(req, res, parsedUrl, baseUrl);
       return;
     }
