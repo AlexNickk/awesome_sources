@@ -112,3 +112,30 @@ test('megaplayIdentity reads the ids an id-keyed embed address carries', async (
   assert.deepEqual(megaplayIdentity('https://megaplay.buzz/stream/ani/116006/6/dub'), { anilistId: 116006, episode: 6 });
   assert.deepEqual(megaplayIdentity('https://megaplay.buzz/stream/s-2/27719/sub'), {});
 });
+
+test('confirmSameFile gives a title-found Megaplay embed the ids of the id-keyed one playing the same file', async () => {
+  const { confirmSameFile } = await import('../src/server.mjs');
+  const files = {
+    'https://megaplay.buzz/stream/s-2/813/sub': { fileId: '41072' }, // HiAnime: same file as MAL 36838 ep 2
+    'https://megaplay.buzz/stream/s-2/1989/sub': { fileId: '99999' }, // another season's episode 2
+  };
+  const read = async (url) => files[url] || null;
+  const out = await confirmSameFile([
+    { url: 'https://megaplay.buzz/stream/s-2/813/sub', format: 'embed', sourceLabel: 'HiAnime' },
+    { url: 'https://megaplay.buzz/stream/s-2/1989/sub', format: 'embed', sourceLabel: 'HiAnime' },
+    { url: 'https://megaplay.buzz/stream/mal/36838/2/sub', format: 'embed', sourceLabel: 'Megaplay', megaplayFileId: '41072' },
+    { url: 'https://cache.libria.fun/x.m3u8', format: 'hls' },
+  ], read);
+  assert.equal(out[0].malId, 36838);
+  assert.equal(out[0].episode, 2);
+  assert.equal(out[1].malId, undefined, 'another file stays unconfirmed');
+  assert.ok(out.every((s) => !('megaplayFileId' in s)), 'internal file id is never sent');
+});
+
+test('confirmSameFile reads nothing when no id-keyed Megaplay stream is there', async () => {
+  const { confirmSameFile } = await import('../src/server.mjs');
+  let reads = 0;
+  const out = await confirmSameFile([{ url: 'https://megaplay.buzz/stream/s-2/813/sub', format: 'embed' }], async () => { reads += 1; return null; });
+  assert.equal(reads, 0);
+  assert.equal(out[0].malId, undefined);
+});

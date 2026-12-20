@@ -15,10 +15,11 @@
  * answer with the same file (103594).
  *
  * The embed page then carries the real file id (`data-id`) and
- * `/stream/getSources` proves that file exists: it answers with an
- * AES-encrypted `enc` blob that decrypts to the HLS playlist. An error page, or
- * a missing `enc`/file, means Megaplay does not hold this episode, so the
- * engine returns nothing rather than a broken player.
+ * `/stream/getSources` answers with an AES-encrypted `enc` blob that decrypts
+ * to the HLS playlist. An error page, or an answer without a file, means
+ * Megaplay does not hold this episode, so the engine returns nothing rather
+ * than a broken player. getSources failing (it sometimes answers 403) is not
+ * such a sign: the embed is kept, without its direct file.
  *
  * The CDN (fetch1.nexabloom.top) answers 403 unless the Referer is a
  * megaplay.buzz origin, so a browser on another site cannot use the raw HLS.
@@ -135,50 +136,72 @@ export function embedUrlCandidates({ malId, anilistId, episode = 1, audio = 'sub
 
 /**
  * Asks Megaplay for the sources of one file id. A file that exists answers with
- * an encrypted `enc` blob; anything else means the episode is not there.
+ * an encrypted `enc` blob that holds it.
  *
  * @param {string} fileId
  * @param {string} referer
- * @returns {Promise<{ file: string, tracks: Array<any> } | null>}
+ * @returns {Promise<{ file: string | null, tracks: Array<any> } | null>}
+ *   `file: null` = answered without a file (not there); null = no answer.
  */
 export async function getSources(fileId, referer) {
   if (!fileId) return null;
+  // Megaplay's Cloudflare answers this endpoint with an occasional 403; one
+  // more try (as its own player's XHR) usually gets through.
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const data = await fetchJson(
+        `${MEGAPLAY_BASE}/stream/getSources?id=${encodeURIComponent(fileId)}&platform=OTHER&st=other`,
+        {
+          headers: { 'X-Requested-With': 'XMLHttpRequest', ...(referer ? { Referer: referer } : {}) },
+          timeoutMs: 8000,
+        }
+      );
+      const decoded = decryptSources(data?.enc);
+      // Answered, but no file: Megaplay does not hold it.
+      if (!decoded?.file) return { file: null, tracks: [] };
+      return { file: decoded.file, tracks: Array.isArray(data?.tracks) ? data.tracks : [] };
+    } catch {
+      // try again once
+    }
+  }
+  return null;
+}
+
+/**
+ * Reads one embed page: the file id Megaplay holds at this address, or null
+ * for its error page (a missing episode).
+ *
+ * @param {string} embedUrl
+ * @returns {Promise<{ fileId: string, realId: string, mediaId: string } | null>}
+ */
+export async function embedIds(embedUrl) {
+  if (!embedUrl) return null;
   try {
-    const data = await fetchJson(
-      `${MEGAPLAY_BASE}/stream/getSources?id=${encodeURIComponent(fileId)}&platform=OTHER&st=other`,
-      { headers: referer ? { Referer: referer } : {}, timeoutMs: 8000 }
-    );
-    const decoded = decryptSources(data?.enc);
-    if (!decoded?.file) return null;
-    return { file: decoded.file, tracks: Array.isArray(data?.tracks) ? data.tracks : [] };
+    const html = await fetchHtml(embedUrl, { headers: { Referer: `${MEGAPLAY_BASE}/` }, timeoutMs: 8000 });
+    return parseEmbedPage(html);
   } catch {
     return null;
   }
 }
 
 /**
- * Resolves one embed URL and confirms the file really exists.
+ * Resolves one embed URL. The player page with a file id is the proof that
+ * Megaplay holds the episode (a missing one gets the error page). The HLS
+ * file behind it (`file`, for the relay) is read too, but its endpoint
+ * sometimes answers 403: then `file` is null and the embed still plays, so it
+ * is still returned. Dropping it there left a show with other seasons with
+ * only title-matched servers ("found by name only", Gintama.: Silver Soul Arc
+ * episode 2).
  *
  * @param {string} embedUrl
- * @returns {Promise<{ embedUrl: string, fileId: string, file: string } | null>}
+ * @returns {Promise<{ embedUrl: string, fileId: string, file: string | null, tracks: Array<any> } | null>}
  */
 export async function resolveEmbed(embedUrl) {
-  if (!embedUrl) return null;
-
-  let html;
-  try {
-    html = await fetchHtml(embedUrl, { headers: { Referer: `${MEGAPLAY_BASE}/` }, timeoutMs: 8000 });
-  } catch {
-    return null;
-  }
-
-  const ids = parseEmbedPage(html);
+  const ids = await embedIds(embedUrl);
   if (!ids) return null;
-
   const sources = await getSources(ids.fileId, embedUrl);
-  if (!sources) return null;
-
-  return { embedUrl, fileId: ids.fileId, file: sources.file, tracks: sources.tracks };
+  if (sources && !sources.file) return null;
+  return { embedUrl, fileId: ids.fileId, file: sources?.file || null, tracks: sources?.tracks || [] };
 }
 
 /**
@@ -224,7 +247,12 @@ export async function resolveStreams({
         audio: audio === 'dub' ? 'dub' : 'sub',
         format: 'embed',
         sourceLabel: 'Megaplay',
-        direct: { file: resolved.file, referer: resolved.embedUrl, tracks: resolved.tracks || [] },
+        // Internal: lets the server confirm other engines' Megaplay embeds of
+        // the same file (server.mjs confirmSameFile); never sent to the app.
+        megaplayFileId: resolved.fileId,
+        ...(resolved.file
+          ? { direct: { file: resolved.file, referer: resolved.embedUrl, tracks: resolved.tracks || [] } }
+          : {}),
       },
     ];
   }

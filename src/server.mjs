@@ -17,7 +17,7 @@ import http from 'node:http';
 import { ENGINES, resolveAllStreams } from './engines/index.js';
 import { startUpdateChecks, updateState } from './utils/update.mjs';
 import { handleRelay, relayUrl, relayBudgetLeft, relayUsage } from './utils/relay.mjs';
-import { resolveEmbed as resolveMegaplayEmbed } from './engines/megaplay.js';
+import { resolveEmbed as resolveMegaplayEmbed, embedIds as megaplayEmbedIds } from './engines/megaplay.js';
 
 // Where the one-click "Add to AnimeSaga" links on the landing page point.
 const ANIMESAGA_URL = (process.env.ANIMESAGA_URL || 'https://animesaga.net').replace(/\/+$/, '');
@@ -80,6 +80,33 @@ async function withDirectStreams(streams, baseUrl) {
     out.push(stream);
   });
   return out;
+}
+
+/**
+ * Other engines' Megaplay embeds (HiAnime's servers are Megaplay's
+ * `/stream/s-2/<id>` pages) are found by title, so the app cannot tell them
+ * from another season's episode. When the Megaplay engine found this episode
+ * by MAL/AniList id, an embed that plays the same Megaplay file is that
+ * episode too: it gets the same ids, so the app trusts it and can fall back
+ * to it. One embed page read per such stream, only when an id-keyed one is
+ * there. Internal `megaplayFileId` is removed from what is sent.
+ */
+export async function confirmSameFile(streams, readIds = megaplayEmbedIds) {
+  const list = Array.isArray(streams) ? streams : [];
+  const byFile = new Map();
+  for (const s of list) {
+    const ids = megaplayIdentity(s?.url);
+    if (s?.megaplayFileId && ids.episode) byFile.set(String(s.megaplayFileId), ids);
+  }
+  const strip = ({ megaplayFileId, ...s }) => s; // eslint-disable-line no-unused-vars
+  if (!byFile.size) return list.map(strip);
+  return Promise.all(list.map(async (s) => {
+    const out = strip(s);
+    if (s?.format !== 'embed' || !MEGAPLAY_EMBED.test(s.url || '') || megaplayIdentity(s.url).episode) return out;
+    const ids = await readIds(s.url).catch(() => null);
+    const same = ids?.fileId && byFile.get(String(ids.fileId));
+    return same ? { ...out, ...same } : out;
+  }));
 }
 
 /** { malId | anilistId, episode } from a Megaplay id-keyed embed address, else {}. */
@@ -229,7 +256,7 @@ export function createServer() {
         });
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ streams: await withDirectStreams(streams, baseUrl) }, null, 2));
+        res.end(JSON.stringify({ streams: await withDirectStreams(await confirmSameFile(streams), baseUrl) }, null, 2));
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message, streams: [] }, null, 2));
@@ -256,9 +283,10 @@ export function createServer() {
           anilistId: prefix === 'anilist' ? parseInt(targetId, 10) || undefined : undefined,
           animeId: prefix === 'anilist' ? targetId : undefined,
         });
+        const confirmed = (await confirmSameFile(streams)).map(({ direct, ...s }) => s); // eslint-disable-line no-unused-vars
 
         res.writeHead(200, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ streams }, null, 2));
+        res.end(JSON.stringify({ streams: confirmed }, null, 2));
       } catch (err) {
         res.writeHead(500, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ error: err.message, streams: [] }, null, 2));

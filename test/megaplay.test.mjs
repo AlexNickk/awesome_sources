@@ -89,3 +89,34 @@ test('resolveStreams refuses an episode beyond the known total', async () => {
   });
   assert.deepEqual(streams, []);
 });
+
+test('resolveStreams keeps the id-keyed embed when getSources answers 403', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/stream/getSources')) return new Response('forbidden', { status: 403 });
+    if (String(url).includes('/stream/mal/36838/2/')) return new Response(PLAYER_HTML.replaceAll('36088', '41072'), { status: 200 });
+    return new Response(ERROR_HTML, { status: 200 });
+  };
+  try {
+    const out = await resolveStreams({ malId: 36838, anilistId: 100784, episode: 2, audio: 'sub' });
+    assert.equal(out.length, 1);
+    assert.equal(out[0].url, 'https://megaplay.buzz/stream/mal/36838/2/sub');
+    assert.equal(out[0].megaplayFileId, '41072');
+    assert.equal(out[0].direct, undefined, 'no direct file without getSources');
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
+
+test('resolveStreams drops an episode getSources says has no file', async () => {
+  const realFetch = globalThis.fetch;
+  globalThis.fetch = async (url) => {
+    if (String(url).includes('/stream/getSources')) return new Response(JSON.stringify({ enc: '' }), { status: 200 });
+    return new Response(PLAYER_HTML, { status: 200 });
+  };
+  try {
+    assert.deepEqual(await resolveStreams({ malId: 36838, episode: 2 }), []);
+  } finally {
+    globalThis.fetch = realFetch;
+  }
+});
