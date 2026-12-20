@@ -48,27 +48,50 @@ async function withDirectStreams(streams, baseUrl) {
     return null;
   }));
   const out = [];
-  const seen = new Set();
+  const twins = new Map(); // file → the direct stream made for it
   list.forEach((s, i) => {
     const d = resolved[i];
     const { direct, ...stream } = s || {};
-    if (d && !seen.has(d.file)) {
-      seen.add(d.file);
+    // The ids the embed's own address carries (/stream/mal/<id>/<ep>/…): the
+    // app trusts a stream that names this show and episode over one found by
+    // title, so the direct twin must say them too, or the embed outranks it.
+    const ids = { ...megaplayIdentity(stream.url), ...pickIds(stream) };
+    if (d && twins.has(d.file)) {
+      // Same file from another engine (HiAnime's servers are Megaplay's):
+      // one twin, carrying whichever ids either embed gave.
+      Object.assign(twins.get(d.file), ids);
+    } else if (d) {
       const subtitles = (d.tracks || [])
         .filter((t) => t && /^https?:\/\//i.test(t.file || '') && /caption|subtitle/i.test(t.kind || 'captions'))
         .map((t) => ({ url: relayUrl(baseUrl, t.file, d.referer), lang: String(t.label || 'English') }))
         // English (or the track the host marks default) first: players take the first.
         .sort((x, y) => Number(/^english/i.test(y.lang)) - Number(/^english/i.test(x.lang)));
-      out.push({
+      const twin = {
         ...stream,
+        ...ids,
         url: relayUrl(baseUrl, d.file, d.referer),
         format: 'hls',
         title: `${stream.title || stream.sourceLabel || 'Server'} · direct`,
         subtitles,
-      });
+      };
+      twins.set(d.file, twin);
+      out.push(twin);
     }
     out.push(stream);
   });
+  return out;
+}
+
+/** { malId | anilistId, episode } from a Megaplay id-keyed embed address, else {}. */
+export function megaplayIdentity(url) {
+  const m = /^https:\/\/megaplay\.buzz\/stream\/(mal|ani)\/(\d+)\/(\d+)\//i.exec(String(url || ''));
+  if (!m) return {};
+  return { [m[1].toLowerCase() === 'mal' ? 'malId' : 'anilistId']: Number(m[2]), episode: Number(m[3]) };
+}
+
+function pickIds(s) {
+  const out = {};
+  for (const k of ['anilistId', 'malId', 'episode']) if (s?.[k] != null && s[k] !== '') out[k] = s[k];
   return out;
 }
 

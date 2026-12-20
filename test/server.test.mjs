@@ -105,3 +105,10 @@ test('relay budget: AWESOME_SOURCES_RELAY_DAILY_GB unset means no limit', async 
   assert.equal(relayBudgetLeft(), true);
   assert.equal(relayUsage().budgetBytes, null);
 });
+
+test('megaplayIdentity reads the ids an id-keyed embed address carries', async () => {
+  const { megaplayIdentity } = await import('../src/server.mjs');
+  assert.deepEqual(megaplayIdentity('https://megaplay.buzz/stream/mal/41353/6/sub'), { malId: 41353, episode: 6 });
+  assert.deepEqual(megaplayIdentity('https://megaplay.buzz/stream/ani/116006/6/dub'), { anilistId: 116006, episode: 6 });
+  assert.deepEqual(megaplayIdentity('https://megaplay.buzz/stream/s-2/27719/sub'), {});
+});
