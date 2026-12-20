@@ -21,6 +21,36 @@ const SECRET = process.env.RELAY_SECRET || randomBytes(32).toString('hex');
 const TIMEOUT_MS = 20_000;
 const PLAYLIST_TYPES = /mpegurl|m3u8/i;
 
+/**
+ * Daily bandwidth budget (AWESOME_SOURCES_RELAY_DAILY_GB; unset = no limit).
+ * A shared, hosted copy pays for every byte it relays. Past the budget the
+ * server stops handing out relay streams (the embed plays instead), and an
+ * episode already playing may finish: segments stop at 1.25 × the budget.
+ * The count starts again at midnight UTC.
+ */
+const BUDGET_BYTES = (() => {
+  const gb = Number(process.env.AWESOME_SOURCES_RELAY_DAILY_GB);
+  return Number.isFinite(gb) && gb > 0 ? gb * 1024 ** 3 : Infinity;
+})();
+const usage = { day: '', bytes: 0 };
+const today = () => new Date().toISOString().slice(0, 10);
+function countBytes(n) {
+  const d = today();
+  if (usage.day !== d) { usage.day = d; usage.bytes = 0; }
+  usage.bytes += n;
+}
+function usedToday() {
+  return usage.day === today() ? usage.bytes : 0;
+}
+/** May this server hand out new relay streams today? */
+export function relayBudgetLeft() {
+  return usedToday() < BUDGET_BYTES;
+}
+/** Bytes relayed today and the budget (for /health). */
+export function relayUsage() {
+  return { day: today(), bytes: usedToday(), budgetBytes: Number.isFinite(BUDGET_BYTES) ? BUDGET_BYTES : null };
+}
+
 function sign(url, referer) {
   return createHmac('sha256', SECRET).update(`${url}\n${referer}`).digest('base64url').slice(0, 27);
 }
@@ -81,6 +111,13 @@ export async function handleRelay(req, res, parsedUrl, baseUrl) {
     return true;
   }
 
+  // Well past the day's budget: refuse, so the app's player moves on to the embed.
+  if (usedToday() >= BUDGET_BYTES * 1.25) {
+    res.writeHead(503, { 'Content-Type': 'text/plain', 'Retry-After': '3600' });
+    res.end('Relay budget for today used up.');
+    return true;
+  }
+
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
   req.on('close', () => controller.abort());
@@ -126,6 +163,7 @@ export async function handleRelay(req, res, parsedUrl, baseUrl) {
     for (;;) {
       const { done, value } = await reader.read();
       if (done) break;
+      countBytes(value.byteLength);
       if (!res.write(value)) await new Promise((r) => res.once('drain', r));
     }
     res.end();

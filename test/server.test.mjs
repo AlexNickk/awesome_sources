@@ -99,3 +99,9 @@ test('placeholder player links are never offered', () => {
   assert.equal(isPlaceholderUrl('https://megaplay.buzz/stream/s-2/107257/sub'), false);
   assert.equal(isPlaceholderUrl('https://cache.libria.fun/videos/media/ts/9542/1/1080/a.m3u8?countryIso=IN'), false);
 });
+
+test('relay budget: AWESOME_SOURCES_RELAY_DAILY_GB unset means no limit', async () => {
+  const { relayBudgetLeft, relayUsage } = await import('../src/utils/relay.mjs');
+  assert.equal(relayBudgetLeft(), true);
+  assert.equal(relayUsage().budgetBytes, null);
+});

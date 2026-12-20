@@ -16,7 +16,7 @@
 import http from 'node:http';
 import { ENGINES, resolveAllStreams } from './engines/index.js';
 import { startUpdateChecks, updateState } from './utils/update.mjs';
-import { handleRelay, relayUrl } from './utils/relay.mjs';
+import { handleRelay, relayUrl, relayBudgetLeft, relayUsage } from './utils/relay.mjs';
 import { resolveEmbed as resolveMegaplayEmbed } from './engines/megaplay.js';
 
 // Where the one-click "Add to AnimeSaga" links on the landing page point.
@@ -37,7 +37,8 @@ async function withDirectStreams(streams, baseUrl) {
   const list = Array.isArray(streams) ? streams : [];
   // A shared, hosted copy turns the relay off (AWESOME_SOURCES_RELAY=0): video
   // through one server is that server's bandwidth bill. Embeds still play.
-  if (process.env.AWESOME_SOURCES_RELAY === '0') return list.map(({ direct, ...s }) => s); // eslint-disable-line no-unused-vars
+  // Past the day's relay budget (AWESOME_SOURCES_RELAY_DAILY_GB) the same: embeds only until midnight UTC.
+  if (process.env.AWESOME_SOURCES_RELAY === '0' || !relayBudgetLeft()) return list.map(({ direct, ...s }) => s); // eslint-disable-line no-unused-vars
   const resolved = await Promise.all(list.map(async (s) => {
     if (s?.direct?.file) return s.direct;
     if (s?.format === 'embed' && MEGAPLAY_EMBED.test(s.url || '')) {
@@ -102,7 +103,7 @@ export function createServer() {
     // ── Healthcheck ──────────────────────────────────────────────────────────
     if (pathname === '/health') {
       res.writeHead(200, { 'Content-Type': 'application/json' });
-      res.end(JSON.stringify({ status: 'ok', ...updateState(), engines: ENGINES }, null, 2));
+      res.end(JSON.stringify({ status: 'ok', ...updateState(), relay: process.env.AWESOME_SOURCES_RELAY === '0' ? 'off' : relayUsage(), engines: ENGINES }, null, 2));
       return;
     }
 
