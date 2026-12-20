@@ -32,23 +32,40 @@ const BUDGET_BYTES = (() => {
   const gb = Number(process.env.AWESOME_SOURCES_RELAY_DAILY_GB);
   return Number.isFinite(gb) && gb > 0 ? gb * 1024 ** 3 : Infinity;
 })();
-const usage = { day: '', bytes: 0 };
+// Hourly budget too (AWESOME_SOURCES_RELAY_HOURLY_GB; unset = no limit):
+// hosts such as Vultr earn a plan's bandwidth by the hour and bill overage the
+// moment use runs ahead of it, so a burst must not outrun the hourly share.
+const HOURLY_BYTES = (() => {
+  const gb = Number(process.env.AWESOME_SOURCES_RELAY_HOURLY_GB);
+  return Number.isFinite(gb) && gb > 0 ? gb * 1024 ** 3 : Infinity;
+})();
+const usage = { day: '', bytes: 0, hour: '', hourBytes: 0 };
 const today = () => new Date().toISOString().slice(0, 10);
+const thisHour = () => new Date().toISOString().slice(0, 13);
 function countBytes(n) {
   const d = today();
   if (usage.day !== d) { usage.day = d; usage.bytes = 0; }
   usage.bytes += n;
+  const h = thisHour();
+  if (usage.hour !== h) { usage.hour = h; usage.hourBytes = 0; }
+  usage.hourBytes += n;
 }
 function usedToday() {
   return usage.day === today() ? usage.bytes : 0;
 }
-/** May this server hand out new relay streams today? */
-export function relayBudgetLeft() {
-  return usedToday() < BUDGET_BYTES;
+function usedThisHour() {
+  return usage.hour === thisHour() ? usage.hourBytes : 0;
 }
-/** Bytes relayed today and the budget (for /health). */
+/** May this server hand out new relay streams now (day and hour budgets)? */
+export function relayBudgetLeft() {
+  return usedToday() < BUDGET_BYTES && usedThisHour() < HOURLY_BYTES;
+}
+/** Bytes relayed today and this hour, and the budgets (for /health). */
 export function relayUsage() {
-  return { day: today(), bytes: usedToday(), budgetBytes: Number.isFinite(BUDGET_BYTES) ? BUDGET_BYTES : null };
+  return {
+    day: today(), bytes: usedToday(), budgetBytes: Number.isFinite(BUDGET_BYTES) ? BUDGET_BYTES : null,
+    hour: thisHour(), hourBytes: usedThisHour(), hourlyBudgetBytes: Number.isFinite(HOURLY_BYTES) ? HOURLY_BYTES : null,
+  };
 }
 
 function sign(url, referer) {
@@ -112,9 +129,9 @@ export async function handleRelay(req, res, parsedUrl, baseUrl) {
   }
 
   // Well past the day's budget: refuse, so the app's player moves on to the embed.
-  if (usedToday() >= BUDGET_BYTES * 1.25) {
+  if (usedToday() >= BUDGET_BYTES * 1.25 || usedThisHour() >= HOURLY_BYTES * 1.25) {
     res.writeHead(503, { 'Content-Type': 'text/plain', 'Retry-After': '3600' });
-    res.end('Relay budget for today used up.');
+    res.end('Relay budget used up for now.');
     return true;
   }
 
